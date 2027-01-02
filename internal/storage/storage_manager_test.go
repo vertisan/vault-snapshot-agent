@@ -1,12 +1,16 @@
 package storage_test
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/vertisan/vault-snapshot-agent/internal/config"
 	"github.com/vertisan/vault-snapshot-agent/internal/storage"
 )
@@ -40,8 +44,9 @@ func TestManager_SaveFile(t *testing.T) {
 
 	t.Run("Save file successfully", func(t *testing.T) {
 		data := []byte("test snapshot data")
-		fileName := manager.SaveFile(data)
+		fileName, err := manager.SaveFile(data)
 
+		assert.NoError(t, err)
 		assert.NotEmpty(t, fileName)
 		assert.Contains(t, fileName, "vault-snapshot-")
 		assert.Contains(t, fileName, ".snap")
@@ -51,6 +56,82 @@ func TestManager_SaveFile(t *testing.T) {
 		content, err := os.ReadFile(fullPath)
 		assert.NoError(t, err)
 		assert.Equal(t, data, content)
+	})
+}
+
+type fakeStorage struct {
+	name     string
+	writeErr error
+	files    map[string][]byte
+}
+
+func newFakeStorage(name string, writeErr error) *fakeStorage {
+	return &fakeStorage{name: name, writeErr: writeErr, files: map[string][]byte{}}
+}
+
+func (f *fakeStorage) Name() string { return f.name }
+
+func (f *fakeStorage) Write(fileName string, data []byte) (string, error) {
+	if f.writeErr != nil {
+		return "", f.writeErr
+	}
+	f.files[fileName] = data
+	return fileName, nil
+}
+
+func (f *fakeStorage) Remove(fileName string) error {
+	delete(f.files, fileName)
+	return nil
+}
+
+func (f *fakeStorage) List() ([]storage.FileInfo, error) { return nil, nil }
+
+func TestManager_SaveFile_MultipleStorages(t *testing.T) {
+	data := []byte("test snapshot data")
+	errFirst := errors.New("disk full")
+	errSecond := errors.New("access denied")
+
+	t.Run("All storages succeed", func(t *testing.T) {
+		first, second := newFakeStorage("first", nil), newFakeStorage("second", nil)
+
+		fileName, err := storage.NewManagerWithStorages(first, second).SaveFile(data)
+
+		require.NoError(t, err)
+		assert.Equal(t, data, first.files[fileName])
+		assert.Equal(t, data, second.files[fileName])
+	})
+
+	t.Run("One of two storages fails", func(t *testing.T) {
+		broken, healthy := newFakeStorage("broken", errFirst), newFakeStorage("healthy", nil)
+
+		fileName, err := storage.NewManagerWithStorages(broken, healthy).SaveFile(data)
+
+		assert.Equal(t, data, healthy.files[fileName])
+		require.ErrorIs(t, err, errFirst)
+		assert.ErrorContains(t, err, "broken")
+		assert.NotContains(t, err.Error(), "healthy")
+	})
+
+	t.Run("Both storages fail", func(t *testing.T) {
+		first, second := newFakeStorage("first", errFirst), newFakeStorage("second", errSecond)
+
+		_, err := storage.NewManagerWithStorages(first, second).SaveFile(data)
+
+		require.ErrorIs(t, err, errFirst)
+		require.ErrorIs(t, err, errSecond)
+		assert.ErrorContains(t, err, "first")
+		assert.ErrorContains(t, err, "second")
+	})
+
+	t.Run("Failure log line contains the error", func(t *testing.T) {
+		var logs bytes.Buffer
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+		_, _ = storage.NewManagerWithStorages(newFakeStorage("broken", errFirst)).SaveFile(data)
+
+		assert.Contains(t, logs.String(), "Failed to save file to storage!")
+		assert.Contains(t, logs.String(), `err="disk full"`)
 	})
 }
 

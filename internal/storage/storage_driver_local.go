@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,8 +20,16 @@ func (l *LocalStorageDriver) Name() string {
 func (l *LocalStorageDriver) Write(fileName string, data []byte) (string, error) {
 	fullPath := fmt.Sprintf("%s/%s", l.Path, fileName)
 
-	if err := os.WriteFile(fullPath, data, 0400); err != nil {
-		log.Fatal("Cannot save file!", "err", err.Error())
+	// O_EXCL: the removal below must never hit a snapshot from another run.
+	file, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+	if err != nil {
+		return "", err
+	}
+
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		// Cleanup would count a truncated snapshot as the newest one and drop a good one.
+		return "", errors.Join(err, os.Remove(fullPath))
 	}
 
 	return fullPath, nil
