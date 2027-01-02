@@ -39,6 +39,29 @@ func TestLocalStorageDriver_Write(t *testing.T) {
 	})
 }
 
+func TestLocalStorageDriver_Write_MissingDirectory(t *testing.T) {
+	driver := &storage.LocalStorageDriver{Path: filepath.Join(t.TempDir(), "missing")}
+
+	_, err := driver.Write("vault-snapshot-20240101120000.snap", []byte("data"))
+
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestLocalStorageDriver_Write_KeepsExistingFile(t *testing.T) {
+	tempDir := t.TempDir()
+	driver := &storage.LocalStorageDriver{Path: tempDir}
+	fileName := "vault-snapshot-20240101120000.snap"
+	_, err := driver.Write(fileName, []byte("original"))
+	assert.NoError(t, err)
+
+	_, err = driver.Write(fileName, []byte("replacement"))
+
+	assert.ErrorIs(t, err, os.ErrExist)
+	content, err := os.ReadFile(filepath.Join(tempDir, fileName))
+	assert.NoError(t, err)
+	assert.Equal(t, "original", string(content))
+}
+
 func TestLocalStorageDriver_Remove(t *testing.T) {
 	tempDir := t.TempDir()
 	driver := &storage.LocalStorageDriver{Path: tempDir}
