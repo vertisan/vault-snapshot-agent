@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -22,26 +23,29 @@ func NewStorageManager(config *config.StorageConfig) (*Manager, error) {
 	return &Manager{storages: storages}, nil
 }
 
-func (sm *Manager) SaveFile(data []byte) string {
+func (sm *Manager) SaveFile(data []byte) (string, error) {
 	t := time.Now()
 	fileName := fmt.Sprintf("vault-snapshot-%s.snap", t.Format("20060102150405"))
 
+	errs := make([]error, len(sm.storages))
+
 	var wg sync.WaitGroup
-	for _, storage := range sm.storages {
+	for i, storage := range sm.storages {
 		wg.Add(1)
 
-		go func(s Storage) {
+		go func(i int, s Storage) {
 			defer wg.Done()
 
 			_, err := s.Write(fileName, data)
 			if err != nil {
-				log.Error("Failed to save file to storage!", "storage", s.Name(), "file", fileName)
+				log.Error("Failed to save file to storage!", "storage", s.Name(), "file", fileName, "err", err)
+				errs[i] = fmt.Errorf("%s: %w", s.Name(), err)
 			}
-		}(storage)
+		}(i, storage)
 	}
 	wg.Wait()
 
-	return fileName
+	return fileName, errors.Join(errs...)
 }
 
 func (sm *Manager) Cleanup(retention int) error {
